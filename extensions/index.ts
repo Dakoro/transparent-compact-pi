@@ -43,6 +43,7 @@ import type { ExpansionAnchor, ExpansionQuery, ExpansionResult, ExpansionTarget 
 import { ToolRenderer, TOOL_DISPLAY_EXPLANATION } from "./lib/tool-stubs/renderer.mjs";
 import { checkpointPath } from "./lib/tool-stubs/display.mjs";
 import { Locations } from "./lib/tool-stubs/locations.mjs";
+import { defaultStubRegistry } from "./hybrid/stub-registry.mjs";
 import type { ToolLines, ToolStub } from "./lib/checkpoint-cap.js";
 import { FILTER_EXPLANATION, PREFLAG_ENTRY, FILTER_REVISION_ENTRY, preflaggedTurns,
   filterSpans, pickFilteredTurns, turnOwners } from "./lib/turn-filter.js";
@@ -474,6 +475,17 @@ function bashOutputLabel(command: string, result: Record<string, any>): string {
     const hash = /^\[[^\]\n]+ ([0-9a-f]{7,40})\]/m.exec(body)?.[1];
     if (hash) labels.push(`commit ${hash}`);
   }
+
+  if (!labels.some((label) => label.startsWith("output:"))) {
+    const hybridObs = defaultStubRegistry.extract({
+      toolName: "bash",
+      command,
+      result: body.replace(/\x1b\[[0-9;]*m/g, ""),
+      isError: result.isError === true || (exitCode !== undefined && exitCode !== 0),
+    });
+    if (hybridObs) labels.push(`output: ${hybridObs}`);
+  }
+
   return labels.join("; ");
 }
 
