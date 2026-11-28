@@ -45,6 +45,7 @@ import { checkpointPath } from "./lib/tool-stubs/display.mjs";
 import { Locations } from "./lib/tool-stubs/locations.mjs";
 import { defaultStubRegistry } from "./hybrid/stub-registry.mjs";
 import type { ToolLines, ToolStub } from "./lib/checkpoint-cap.js";
+import { findStaleRetainedReads } from "./hybrid/read-stale.mjs";
 import { FILTER_EXPLANATION, PREFLAG_ENTRY, FILTER_REVISION_ENTRY, preflaggedTurns,
   filterSpans, pickFilteredTurns, turnOwners } from "./lib/turn-filter.js";
 import type { FilterTurn, TurnSpan, ReadPosition } from "./lib/turn-filter.js";
@@ -911,11 +912,12 @@ async function buildMechanicalSummary(opts: {
   const excluded = new Set(opts.filteredTurnIds);
   const retained = retainedReadOutputs(readCatalog(opts.branchEntries, opts.cwd), opts.readRetention,
     opts.branchEntries, opts.firstKeptEntryId, fidelity);
+  const staleReads = findStaleRetainedReads(opts.branchEntries, retained, opts.cwd);
   const inserted = retainReadSpans(opts.revisedAt ? spans : [...spans, {
     at: opts.now, reason: opts.reason, from: opts.spanFrom, to: opts.spanTo,
     lines: opts.spanLines, tools: opts.spanTools, turnIds: opts.spanTurnIds, readPositions: opts.spanReadPositions,
     expansionAnchors: opts.spanExpansionAnchors,
-  }], retained, excluded);
+  }], retained, excluded, staleReads);
   if (inserted.unplaced.length) throw new Error(`Cannot retain read ${inserted.unplaced[0].entryId} (${inserted.unplaced[0].path}): its original position is not in a verbatim span. Choose another read or set it to OFF.`);
   const rendered = fidelitySpans(filterSpans(inserted.spans, excluded), fidelity);
   const allSpans = rendered.spans;

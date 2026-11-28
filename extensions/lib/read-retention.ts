@@ -185,8 +185,20 @@ export function retainedReadOutputs(catalog: ReadFile[], state: ReadRetention, e
   return selectedReads(catalog, state).filter((r) => !visible.has(r.entryId) && !fidelity[r.owner ?? ""]);
 }
 
-function renderRetainedRead(read: ReadOutput, excluded: Set<string>): string {
-  return `<retained-read entry=${JSON.stringify(read.entryId)} path=${JSON.stringify(read.path)} offset=${read.offset}${read.limit === undefined ? "" : ` limit=${read.limit}`}${excluded.has(read.owner ?? "") ? ' filtered-turn="true"' : ""}>\n${read.text.join("\n")}\n</retained-read>`;
+export interface StaleReadInfo {
+  readEntryId: string;
+  path: string;
+  modifiedBy: string;
+  lastMutationEntryId: string;
+  mutationCount: number;
+}
+
+function renderRetainedRead(read: ReadOutput, excluded: Set<string>, stale?: StaleReadInfo): string {
+  const staleAttr = stale ? ` stale="true" modified-by=${JSON.stringify(stale.modifiedBy)}` : "";
+  const staleBanner = stale
+    ? `[STALE SNAPSHOT: modified later by ${stale.modifiedBy}${stale.mutationCount > 1 ? ` (×${stale.mutationCount})` : ""}; re-read before quoting or editing]\n`
+    : "";
+  return `<retained-read entry=${JSON.stringify(read.entryId)} path=${JSON.stringify(read.path)} offset=${read.offset}${read.limit === undefined ? "" : ` limit=${read.limit}`}${excluded.has(read.owner ?? "") ? ' filtered-turn="true"' : ""}${staleAttr}>\n${staleBanner}${read.text.join("\n")}\n</retained-read>`;
 }
 
 /** Stable comparison of selected copies; never used as a checkpoint section. */
@@ -199,7 +211,12 @@ export function renderRetainedReads(catalog: ReadFile[], state: ReadRetention, e
  * Source spans keep only IDs/indices, so OFF -> FIRST/LATEST remains reversible.
  * Protected rows survive capping and are relocated by turn pruning as a group.
  */
-export function retainReadSpans<T extends TurnSpan>(spans: T[], reads: ReadOutput[], excluded: Set<string>) {
+export function retainReadSpans<T extends TurnSpan>(
+  spans: T[],
+  reads: ReadOutput[],
+  excluded: Set<string>,
+  staleByEntry?: ReadonlyMap<string, StaleReadInfo>,
+) {
   const selected = new Map(reads.map((read) => [read.entryId, read]));
   const placed = new Set<string>();
   const rendered = spans.map((span) => {
@@ -215,7 +232,7 @@ export function retainReadSpans<T extends TurnSpan>(spans: T[], reads: ReadOutpu
     const lines: string[] = [], turnIds: (string | null)[] = [], protectedLines: number[] = [], indices = new Map<number, number>();
     for (let index = 0; index <= span.lines.length; index++) {
       for (const read of positions.get(index) ?? []) {
-        protectedLines.push(lines.length); lines.push(renderRetainedRead(read, excluded)); turnIds.push(read.owner);
+        protectedLines.push(lines.length); lines.push(renderRetainedRead(read, excluded, staleByEntry?.get(read.entryId))); turnIds.push(read.owner);
       }
       if (index === span.lines.length) break;
       indices.set(index, lines.length);
