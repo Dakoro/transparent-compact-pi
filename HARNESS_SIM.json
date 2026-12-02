@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "id": "P1",
+      "root_cause": "transparent-compact-pi supprime les sorties brutes d'outils lors de la compaction verbatim (il ne les réinjecte pas) : les signaux métier des commandes sysops/inférence (OOM CUDA, recap Ansible, résumés pytest, artefacts OCR) sont perdus, ce qui oblige l'agent à deviner l'issue des commandes ou à relancer un context_lookup.",
+      "attempts": [
+        {
+          "commit": "04e85f4",
+          "provenance": {
+            "harness": "pi-hybrid-compact",
+            "milestone": "1A",
+            "models": [
+              "glm-5.3-flash",
+              "local-llamacpp"
+            ],
+            "domain": "sysops-inference"
+          },
+          "what": "Ajout de extensions/hybrid/stub-registry.mjs : registre d'extracteurs déterministes (zéro LLM, zéro exécution shell, sans dépendance Pi) couvrant 4 domaines — k8s-inference (kubectl/helm/docker/vllm/sglang/llama-server/nvidia-smi), bash-sysops (ansible, systemctl, journalctl, terraform, iptables, etc.), test-build (pytest/mypy/ruff/vitest/jest/cargo/go/bun) et ocr-audio (tesseract/paddleocr/whisper/ffmpeg/sox). La détection s'appuie sur les commandes réellement invoquées (découpe après &&, ||, ;, |, en ignorant sudo/env/timeout/VAR=val/uv run) pour éviter les faux positifs sur grep/cat/rg ; l'observation produite est bornée sur une seule ligne (≤ 280 caractères, troncature compatible Unicode). Intégration dans bashOutputLabel() de extensions/index.ts : celui-ci appelle defaultStubRegistry.extract() et n'ajoute l'observation hybride que si aucun label « output: » upstream n'existe ; mergeObservations() est un helper pur exporté et testé dans stub-registry.mjs (préservation du statut de sortie upstream en tête du label fusionné, cap strict), non appelé par index.ts. Mise à jour de la liste des chemins packagés dans scripts/test-package.cjs.",
+          "files": [
+            "extensions/hybrid/stub-registry.mjs",
+            "extensions/index.ts",
+            "scripts/hybrid-stub-tests.mjs",
+            "scripts/test-package.cjs"
+          ],
+          "predicted": "Après compaction, chaque sortie bash de domaine conserve un label d'une ligne ≤ 280 caractères portant l'information actionable (cible pod/modèle, erreur terminale, métriques kv_cache/débit, recap Ansible, résumé pytest, chemin d'artefact OCR/audio) ; les commandes ordinaires (ls, echo) restent sans label hybride ; les grep/cat/rg mentionnant vllm/ansible/run_ocr ne sont jamais classés à tort ; le statut de sortie upstream est toujours conservé en tête du label fusionné.",
+          "observed": "node --test scripts/hybrid-stub-tests.mjs : 7/7 tests passent (12/12 sur l'ensemble scripts/hybrid-*.mjs, 0 échec). Extraits vérifiés : kubectl logs → « target=vllm-glm53-0; CUDA out of memory. Tried to allocate 2.40 GiB; kv_cache_usage=98.4%; err: RuntimeError: EngineCore failed to start (worker rank 3) » ; ansible-playbook → « host=10.42.8.15; ok=12 changed=3 unreachable=0 failed=1; err: fatal: [10.42.8.15]: FAILED! … » ; pytest → « 2 failed, 14 passed; failed=[test_sticky_session, test_oom_fallback] » ; OCR → « 18 pages; avg_conf=0.94; artifact=/tmp/ocr_batch42.json » avec le payload brut de 60 000 caractères entièrement éliminé ; « ls -la && echo hello » → chaîne vide ; grep/cat/rg mentionnant vllm/ansible/run_ocr → chaîne vide. mergeObservations vérifié : « exit 1; target=vllm-glm53-0; CUDA out of memory » et cap strict (500 caractères tronqués à 100 avec « … »). Limites : un seul extracteur gagnant (le premier qui matche), au plus 3 signaux pour k8s-inference, extraction mono-ligne uniquement. Évaluation live sur glm-5.3-flash / local-llamacpp et métriques KV cache : pending."
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "root_cause": "Après compaction, les blocs <retained-read> réinjectés peuvent contenir des snapshots obsolètes : le fichier a été modifié après la lecture retenue (write/edit, ou commande bash mutatrice comme sed -i, redirection >, tee, mv/rm/cp, git checkout/restore) sans être relu, mais le bloc est présenté comme frais, ce qui induit l'agent en erreur lorsqu'il cite ou édite ce contenu périmé.",
+      "attempts": [
+        {
+          "commit": "b50cf7a",
+          "provenance": {
+            "harness": "pi-hybrid-compact",
+            "milestone": "1B",
+            "models": [
+              "glm-5.3-flash",
+              "local-llamacpp"
+            ],
+            "domain": "sysops-inference / local-rd"
+          },
+          "what": "Ajout de extensions/hybrid/read-stale.mjs : détection déterministe et sans état des retained-reads obsolètes (zéro LLM, zéro I/O disque). findStaleRetainedReads() parcourt les entrées de la branche (toolCall assistant ↔ toolResult, plus les bashExecution utilisateur), ignore les mutations en erreur (isError=true ou exitCode≠0) et les chemins non résolus (variables/globs), et marque chaque read antérieur à la dernière mutation avec modifiedBy, lastMutationEntryId et mutationCount cumulé. extractBashMutatedPaths() identifie conservatoirement les chemins mutés par bash : redirections (> >> 1> &>), sed -i (syntaxe BSD et options -e/-f gérées), tee, mv/rm/truncate, cp (destination seule), git checkout --/git restore, avec suivi de cd et ignorance de /dev/null. extensions/lib/read-retention.ts : renderRetainedRead() ajoute l'attribut stale=\"true\" modified-by=… et un bandeau « [STALE SNAPSHOT: modified later by …; re-read before quoting or editing] » ; retainReadSpans() accepte une Map staleByEntry optionnelle. extensions/index.ts : buildMechanicalSummary() calcule findStaleRetainedReads(branchEntries, retained, cwd) et le transmet à retainReadSpans(). Mise à jour de scripts/test-package.cjs (chemins packagés).",
+          "files": [
+            "extensions/hybrid/read-stale.mjs",
+            "extensions/index.ts",
+            "extensions/lib/read-retention.ts",
+            "scripts/hybrid-read-stale-tests.mjs",
+            "scripts/test-package.cjs"
+          ],
+          "predicted": "Un read conservé suivi d'un edit/write réussi est rendu avec stale=\"true\", l'outil mutateur et un bandeau invitant à relire avant de citer ou d'éditer ; un read suivi d'un edit puis d'une relecture (mode LATEST) reste frais ; les mutations en échec et /dev/null ne marquent rien ; les mutations multiples cumulent mutationCount en gardant le dernier outil ; le rendu est inchangé quand aucun read n'est obsolète.",
+          "observed": "node --test scripts/hybrid-read-stale-tests.mjs : 5/5 tests passent (12/12 au total sur scripts/hybrid-*.mjs, 0 échec). Vérifié : read→edit marque uniquement le snapshot FIRST ({modifiedBy: 'edit', lastMutationEntryId: 'e4', mutationCount: 1}) et pas le read LATEST ; write en échec (isError=true) → Map vide ; deux mutations (edit puis write) → modifiedBy='write', mutationCount=2, lastMutationEntryId='e6' ; extractBashMutatedPaths → « cd infra && sed -i 's/8000/8080/g' vllm.yaml » → /repo/infra/vllm.yaml, « >> » avec chemin quoté « my dir/app.yaml » résolu, « git checkout -- » détecté, /dev/null et sed sans -i ignorés ; bashExecution exitCode=1 ignoré puis exitCode=0 marqué bash_heuristic (lastMutationEntryId='e4', mutationCount=1). Limites : heuristique bash sans parsing shell complet (heredocs, sous-shells et cas exotiques non couverts) ; smoke test scripts/test-package.cjs non exécutable tel quel dans cet environnement (pi-runtime.cjs exige npm ci ou PI_PACKAGE_DIR) ; avec PI_PACKAGE_DIR pointant sur pi-coding-agent 1.7.0, il échoue à la ligne 56 sur l'assertion « Pi does not register the package changelog for update notices », échec reproduit au commit parent 054b1a8 (comportement du package-manager Pi, sans lien avec les fichiers hybrides). Évaluation live sur glm-5.3-flash / local-llamacpp et métriques KV cache : pending."
+        }
+      ]
+    }
+  ]
+}
