@@ -1,6 +1,7 @@
 /**
  * Extracteurs déterministes de stubs de sortie pour workloads sysops,
- * inférence IA (vLLM/SGLang/llama.cpp/K8s), tests et pipelines OCR/audio.
+ * inférence IA (vLLM/SGLang/llama.cpp/K8s/Docker Compose/CUDA/ML distribué),
+ * tests et pipelines OCR/audio.
  *
  * Contrat (aligné sur transparent-compact-pi) :
  * - Zéro appel LLM, zéro exécution shell, code pur sans dépendance Pi.
@@ -117,9 +118,72 @@ function uniqueParts(parts) {
 }
 
 const K8S_INFERENCE_BINS = new Set([
-  "kubectl", "helm", "docker", "podman", "crictl",
+  "kubectl", "helm", "docker", "docker-compose", "podman", "crictl",
   "vllm", "sglang", "llama-server", "llama-cli", "nvidia-smi", "rocm-smi",
+  "nvcc", "torchrun", "accelerate", "deepspeed", "nsys", "ncu",
 ]);
+
+/** Sous-commandes docker/compose pour lesquelles une cible conteneur/service est extraite. */
+const DOCKER_TARGET_SUBS = new Set(["logs", "up", "restart", "exec", "ps", "describe", "delete"]);
+/** Flags courts docker dont le token suivant est une valeur (ex. -f compose.yml, -p proj). */
+const DOCKER_SHORT_VALUE_FLAGS = new Set(["f", "p", "n", "e", "u", "w", "l"]);
+/** Flags longs docker/compose dont le token suivant est une valeur (ex. --tail 200). */
+const DOCKER_LONG_VALUE_FLAGS = new Set([
+  "--file", "--tail", "--since", "--until", "--scale", "--name", "--project-name",
+  "--profile", "--env-file", "--context", "--format", "--user", "--workdir",
+  "--entrypoint", "--health-cmd", "--memory", "--gpus", "--index", "--detach-keys",
+]);
+const SEGMENT_OP = /^(?:&&|\|\||[;|])$/;
+
+/**
+ * Avance au-delà des flags docker/compose (flags courts nus ou en cluster,
+ * flags longs, paires flag=valeur et flag valeur) ; retourne l'indice du
+ * prochain token non-flag.
+ */
+function dockerSkipFlags(tokens, j) {
+  while (j < tokens.length) {
+    const t = tokens[j];
+    if (/^--[\w-]+=/.test(t)) { j++; continue; }
+    if (/^--[\w-]+$/.test(t)) {
+      if (DOCKER_LONG_VALUE_FLAGS.has(t) && j + 1 < tokens.length && !tokens[j + 1].startsWith("-")) j += 2;
+      else j++;
+      continue;
+    }
+    if (/^-[-\w]+$/.test(t)) {
+      const last = t[t.length - 1];
+      if (DOCKER_SHORT_VALUE_FLAGS.has(last) && j + 1 < tokens.length && !tokens[j + 1].startsWith("-")) j += 2;
+      else j++;
+      continue;
+    }
+    break;
+  }
+  return j;
+}
+
+/**
+ * Extrait la cible (service/conteneur) d'une commande docker / docker compose /
+ * docker-compose sur les sous-commandes logs|up|restart|exec|ps|describe|delete,
+ * en ignorant correctement les flags (courts, longs avec =, paires flag+valeur).
+ * Retourne undefined si aucun binaire docker ou aucune cible identifiable.
+ */
+export function dockerServiceTarget(command) {
+  const tokens = String(command ?? "").trim().split(/\s+/).map((t) => t.replace(/^['"]|['"]$/g, ""));
+  for (let i = 0; i < tokens.length; i++) {
+    const bin = tokens[i].split("/").pop().toLowerCase();
+    if (bin !== "docker" && bin !== "docker-compose") continue;
+    let j = dockerSkipFlags(tokens, i + 1);
+    if (j >= tokens.length || SEGMENT_OP.test(tokens[j])) continue;
+    // docker compose ... : `compose` est une méta-sous-commande, chercher la vraie.
+    if (bin === "docker" && tokens[j] === "compose") {
+      j = dockerSkipFlags(tokens, j + 1);
+      if (j >= tokens.length || SEGMENT_OP.test(tokens[j])) continue;
+    }
+    if (!DOCKER_TARGET_SUBS.has(tokens[j])) continue;
+    j = dockerSkipFlags(tokens, j + 1);
+    if (j < tokens.length && !SEGMENT_OP.test(tokens[j])) return tokens[j];
+  }
+  return undefined;
+}
 
 const SYSOPS_BINS = new Set([
   "ansible", "ansible-playbook", "systemctl", "journalctl",
@@ -135,7 +199,7 @@ export const DEFAULT_EXTRACTORS = [
       if (toolName !== "bash") return false;
       return invoked.some(({ bin, sub }) =>
         K8S_INFERENCE_BINS.has(bin) ||
-        (/^python3?(?:\.\d+)?$/.test(bin) && /^(?:vllm|sglang)(?:\.|$)/.test(sub))
+        (/^python3?(?:\.\d+)?$/.test(bin) && /^(?:vllm|sglang|torch\.distributed\.run|accelerate|deepspeed)(?:\.|$)/.test(sub))
       );
     },
     extract({ command, rawText, isError }) {
@@ -143,14 +207,28 @@ export const DEFAULT_EXTRACTORS = [
       const parts = [];
 
       const podOrModel =
+        dockerServiceTarget(command) ??
         command.match(/\b(?:logs|describe|exec|delete)\s+(?:-[a-zA-Z]+\s+\S+\s+)*([a-z0-9][a-z0-9._/-]{2,})/i)?.[1] ??
         command.match(/--model(?:=|\s+)(\S+)/i)?.[1];
       if (podOrModel && !podOrModel.startsWith("-")) parts.push(`target=${podOrModel}`);
 
+      const exitedMatch = scan.match(/exited with code (\d+)/i);
+      const exitCodeMatch = scan.match(/\bExitCode=(\d+)/);
       const signals = [
         firstMatch(scan, /CUDA out of memory(?:\.[^;\n]{0,45})?/i),
+        firstMatch(scan, /CUDA error: [^\n]{1,60}/i),
         firstMatch(scan, /\b(?:OOMKilled|CrashLoopBackOff|ImagePullBackOff|CreateContainerConfigError)\b/),
+        exitedMatch ? `exited with code ${exitedMatch[1]}` : undefined,
+        exitCodeMatch && exitCodeMatch[1] !== "0" ? `ExitCode=${exitCodeMatch[1]}` : undefined,
+        firstMatch(scan, /driver failed programming external connectivity/i),
+        firstMatch(scan, /\baddress already in use\b/i),
+        firstMatch(scan, /\bunhealthy\b/i),
+        firstMatch(scan, /\bRestarting\b/),
         firstMatch(scan, /\bNCCL\s+(?:WARN|ERROR)[^\n]{0,50}/i),
+        firstMatch(scan, /\b(?:CUBLAS_STATUS|CUDNN_STATUS)_[A-Z_]+/),
+        firstMatch(scan, /nvcc fatal[^\n]{0,70}/i),
+        firstMatch(scan, /\bChildFailedError\b/),
+        firstMatch(scan, /\brank \d+[^\n]{0,45}failed/i),
         firstMatch(scan, /\bkv_cache_usage\s*[=:]\s*[\d.]+%?/i),
         firstMatch(scan, /\b\d+(?:\.\d+)?\s*(?:tok(?:ens)?\/s|t\/s)\b/i),
         firstMatch(scan, /\b\d+\s*MiB\s*\/\s*\d+\s*MiB\b/i),
@@ -159,7 +237,8 @@ export const DEFAULT_EXTRACTORS = [
 
       if (isError || signals.length === 0) {
         const err = lastErrorLine(scan);
-        if (err) parts.push(`err: ${err}`);
+        // Évite la redondance quand la ligne d'erreur est déjà résumée par un signal.
+        if (err && !parts.some((p) => p.toLowerCase().includes(err.toLowerCase()))) parts.push(`err: ${err}`);
       }
       return uniqueParts(parts).join("; ");
     },
