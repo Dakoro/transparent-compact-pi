@@ -199,6 +199,15 @@ For debugging, use `/export-checkpoint [path]` to save the current checkpoint as
 
 This exports the saved text, including confirmed filtering and read-retention edits, without rebuilding or changing context. Recent messages and separately reinserted PROSE+TOOLS/FULL messages are not included.
 
+### Tests and benchmarks
+I have done two studies using this compaction method:
+ - [A report on a set of benchmarks (arXiv)](https://arxiv.org/abs/2610.20116)
+ - [A case study on how compaction affects task continuity across compaction events (arXiv, submitted to JAAMAS)](https://arxiv.org/abs/2611.38421)
+
+I recently noticed that someone else ran a benchmark independently and [transparent-compact-pi came out on top (scrugo.com).](https://scrugo.com/reviews/memory-management-for-local-qwen-27b-pi-blackhole-pi-vcc-pi-protokoll-billion-context-or-transparent)
+
+I would be very happy to hear from anyone who has done any sort of independent testing with this extension.
+
 ### Local inference suggestion
 
 Lookups using the session model can disrupt the main session's prompt cache. For a single-slot llama.cpp server (`-np 1`), enable `--cache-ram <MiB>` with enough host memory for the main session state. On other engines, use prefix caching, KV offloading, or sufficient parallel capacity to keep both sessions resident.
