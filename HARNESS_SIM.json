@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "id": "P1",
+      "root_cause": "transparent-compact-pi supprime les sorties brutes d'outils lors de la compaction verbatim (il ne les réinjecte pas) : les signaux métier des commandes sysops/inférence (OOM CUDA, recap Ansible, résumés pytest, artefacts OCR) sont perdus, ce qui oblige l'agent à deviner l'issue des commandes ou à relancer un context_lookup.",
+      "attempts": [
+        {
+          "commit": "04e85f4",
+          "provenance": {
+            "harness": "pi-hybrid-compact",
+            "milestone": "1A",
+            "models": [
+              "glm-5.3-flash",
+              "local-llamacpp"
+            ],
+            "domain": "sysops-inference"
+          },
+          "what": "Ajout de extensions/hybrid/stub-registry.mjs : registre d'extracteurs déterministes (zéro LLM, zéro exécution shell, sans dépendance Pi) couvrant 4 domaines — k8s-inference (kubectl/helm/docker/vllm/sglang/llama-server/nvidia-smi), bash-sysops (ansible, systemctl, journalctl, terraform, iptables, etc.), test-build (pytest/mypy/ruff/vitest/jest/cargo/go/bun) et ocr-audio (tesseract/paddleocr/whisper/ffmpeg/sox). La détection s'appuie sur les commandes réellement invoquées (découpe après &&, ||, ;, |, en ignorant sudo/env/timeout/VAR=val/uv run) pour éviter les faux positifs sur grep/cat/rg ; l'observation produite est bornée sur une seule ligne (≤ 280 caractères, troncature compatible Unicode). Intégration dans bashOutputLabel() de extensions/index.ts : celui-ci appelle defaultStubRegistry.extract() et n'ajoute l'observation hybride que si aucun label « output: » upstream n'existe ; mergeObservations() est un helper pur exporté et testé dans stub-registry.mjs (préservation du statut de sortie upstream en tête du label fusionné, cap strict), non appelé par index.ts. Mise à jour de la liste des chemins packagés dans scripts/test-package.cjs.",
+          "files": [
+            "extensions/hybrid/stub-registry.mjs",
+            "extensions/index.ts",
+            "scripts/hybrid-stub-tests.mjs",
+            "scripts/test-package.cjs"
+          ],
+          "predicted": "Après compaction, chaque sortie bash de domaine conserve un label d'une ligne ≤ 280 caractères portant l'information actionable (cible pod/modèle, erreur terminale, métriques kv_cache/débit, recap Ansible, résumé pytest, chemin d'artefact OCR/audio) ; les commandes ordinaires (ls, echo) restent sans label hybride ; les grep/cat/rg mentionnant vllm/ansible/run_ocr ne sont jamais classés à tort ; le statut de sortie upstream est toujours conservé en tête du label fusionné.",
+          "observed": "node --test scripts/hybrid-stub-tests.mjs : 7/7 tests passent (12/12 sur l'ensemble scripts/hybrid-*.mjs, 0 échec). Extraits vérifiés : kubectl logs → « target=vllm-glm53-0; CUDA out of memory. Tried to allocate 2.40 GiB; kv_cache_usage=98.4%; err: RuntimeError: EngineCore failed to start (worker rank 3) » ; ansible-playbook → « host=10.42.8.15; ok=12 changed=3 unreachable=0 failed=1; err: fatal: [10.42.8.15]: FAILED! … » ; pytest → « 2 failed, 14 passed; failed=[test_sticky_session, test_oom_fallback] » ; OCR → « 18 pages; avg_conf=0.94; artifact=/tmp/ocr_batch42.json » avec le payload brut de 60 000 caractères entièrement éliminé ; « ls -la && echo hello » → chaîne vide ; grep/cat/rg mentionnant vllm/ansible/run_ocr → chaîne vide. mergeObservations vérifié : « exit 1; target=vllm-glm53-0; CUDA out of memory » et cap strict (500 caractères tronqués à 100 avec « … »). Limites : un seul extracteur gagnant (le premier qui matche), au plus 3 signaux pour k8s-inference, extraction mono-ligne uniquement. Évaluation live sur glm-5.3-flash / local-llamacpp et métriques KV cache : pending."
+        },
+        {
+          "commit": "04e85f4",
+          "provenance": {
+            "harness": "pi-hybrid-compact",
+            "milestone": "1A-live",
+            "models": [
+              "glm-5.3-flash"
+            ],
+            "domain": "sysops-inference"
+          },
+          "what": "Test live Jalon 1 du stub-registry en conditions réelles, sans aucune modification de code source (arbre Git propre au commit 04e85f4) : session isolée /tmp/pi-m1-live-test avec profil de compaction keepRecentTokens: 1500, lecture de 3 YAML, 3 mutations (edit, sed -i, edit), compaction manuelle déclenchée à ~16 138 tokens (trigger: manual), exécution de ./bin/vllm serve --model GLM-5.3-Flash, python3 run_ocr.py --out /tmp/pi-m1-live-test/ocr_out.json et grep vllm vllm_history.log, puis questions post-compaction sur ces sorties. Journalisation seule ; l'export de checkpoint /tmp/pi-m1-live-test/check.txt sert de pièce à conviction.",
+          "files": [],
+          "predicted": "Après la compaction manuelle, les labels hybrides d'une ligne conservés dans le checkpoint (exit code en tête, cible modèle, erreur terminale, métriques, chemin d'artefact) suffisent au modèle pour répondre correctement aux questions sur la cause de l'échec, kv_cache_usage, le nombre de pages OCR et le chemin du JSON sans appeler context_lookup ; le grep sans match ne produit aucun label hybride.",
+          "observed": "Compaction manuelle (trigger: manual) depuis ~16 138 tokens en profil isolé (keepRecentTokens: 1500), exportée dans /tmp/pi-m1-live-test/check.txt. Labels conservés verbatim : « exit 1; output: target=GLM-5.3-Flash; CUDA out of memory. Tried to allocate 2.40 GiB; kv_cache_usage=98.4%; err: RuntimeError: EngineCore failed to start (worker rank 3) » et « output: 18 pages; avg_conf=0.94; artifact=/tmp/pi-m1-live-test/ocr_out.json » (150 lignes brutes éliminées). Après compaction, le modèle (PI_MODEL=GLM-5.3-Flash) a répondu correctement aux 4 questions (OOM CUDA, kv_cache_usage=98.4 %, 18 pages, chemin JSON) sans appeler context_lookup. grep vllm vllm_history.log a retourné no output (exit 1, log de 64 octets sans ligne vllm) : l'anti-faux-positif sur grep non vide n'a pas été exercé en live et reste couvert uniquement par les tests unitaires (scripts/hybrid-stub-tests.mjs). Limites : une seule session live, un seul modèle, observations post-compaction non rejouées ; métriques KV cache : pending (Jalon 2)."
+        },
+        {
+          "commit": "e49105d",
+          "provenance": {
+            "harness": "pi-hybrid-compact",
+            "milestone": "1C",
+            "models": [
+              "glm-5.3-flash",
+              "local-llamacpp"
+            ],
+            "domain": "ml-infra-docker / local-rd"
+          },
+          "what": "Affinement de extensions/hybrid/stub-registry.mjs pour le workflow ML/infra IA (Docker Compose, CUDA, vLLM/SGLang/llama.cpp). (1) Binaire docker-compose ajouté à K8S_INFERENCE_BINS avec nvcc, torchrun, accelerate, deepspeed, nsys, ncu ; détection python -m torch.distributed.run|accelerate|deepspeed étendue au match k8s-inference. (2) Nouveau dockerServiceTarget() exporté (fonction pure) : localise le binaire docker/docker-compose, traverse la méta-sous-commande compose, saute les flags (courts nus ou en cluster avec valeur selon la dernière lettre ∈ {f,p,n,e,u,w,l}, longs avec = comme --tail=200, paires flag+valeur comme --tail 200, -f compose.yml, -p proj, --scale) et s'arrête aux opérateurs de segment &&/||/;/| — appliqué aux sous-commandes logs|up|restart|exec|ps|describe|delete, en priorité avant l'ancienne regex kubectl conservée telle quelle. (3) Signaux ajoutés dans k8s-inference (plafond de 3 conservé, ordre de criticité) : exited with code \\d+, ExitCode=N si N≠0, driver failed programming external connectivity, address already in use, unhealthy, Restarting, CUDA error: …(≤60 car.), CUBLAS_STATUS_/CUDNN_STATUS_[A-Z_]+, nvcc fatal…(≤70 car.), ChildFailedError, rank \\d+…failed (≤45 car.). (4) Dédup err : la ligne d'erreur n'est plus ajoutée si un signal la contient déjà (insensible à la casse). 8 tests ajoutés dans scripts/hybrid-stub-tests.mjs. Contrat préservé : zéro LLM, zéro shell, mono-ligne ≤ 280 caractères, un seul extracteur gagnant.",
+          "files": [
+            "extensions/hybrid/stub-registry.mjs",
+            "scripts/hybrid-stub-tests.mjs"
+          ],
+          "predicted": "docker compose -f compose.gpu.yml logs --tail=200 vllm produit target=vllm malgré les flags ; docker compose up -d vllm expose unhealthy et address already in use ; docker-compose (binaire hyphéné) reconnu ; torchrun --nproc_per_node=4 train.py produit CUDA error: an illegal memory access… + NCCL ERROR… sans target ; nvcc -O3 kernel.cu produit nvcc fatal… ; python -m torch.distributed.run matche k8s-inference ; grep \"docker compose\" notes.md et cat torchrun.log restent vides ; les 7 tests existants et les suites du dépôt ne régressent pas.",
+          "observed": "node --test scripts/hybrid-*.mjs : 20/20 passent, 0 échec (12 préexistants inchangés + 8 nouveaux : compose logs → target=vllm + OOMKilled + exited with code 137 ; compose up → target=vllm + unhealthy + address already in use ; torchrun → CUDA error + NCCL ERROR + ChildFailedError sans target ; nvcc → nvcc fatal + Unknown option ; python -m torch.distributed.run → ChildFailedError + rank 2 failed ; dockerServiceTarget 10 assertions dont docker-compose -p proj restart api → api, --tail 200/--tail=200/-f/-p/-it/--profile skipping, docker ps -a et docker run → undefined ; grep \"docker compose\" notes.md, cat torchrun.log, git log -- docker-compose.yml → chaîne vide ; nsys profile sans signal → chaîne vide). LC_ALL=en_US.UTF-8 npm test avec PI_PACKAGE_DIR=@earendil-works/pi-coding-agent 1.7.0 : toutes les étapes test.cjs (scénarios cap/lookup/turns dont Real Pi turns et Actual Pi requests) + main-agent-lookup-tests passent, puis échec UNIQUEMENT à scripts/test-package.cjs — AssertionError « Pi does not register the package changelog for update notices » — reproduite à l'identique sur l'arbre propre HEAD c6ebbcb (worktree /tmp/pitree-c6ebbcb supprimé après vérification, exit=1) : préexistant et indépendant des fichiers hybrides, déjà documenté à l'attempt 1B au commit parent 054b1a8. Sans PI_PACKAGE_DIR ni npm ci : pi-runtime.cjs:44 « Cannot find Pi. Run npm ci or set PI_PACKAGE_DIR to its package directory. » (signalé factuellement, aucune installation effectuée). Suites --test non atteintes par test-all exécutées directement : shell-parser-tests + tool-renderer-tests 25/25. Limites : valeurs de flags quotées contenant des espaces non parsées (découpe \\s+) ; cluster -df interprété comme flag à valeur (règle de la dernière lettre) ; exited with code 0 capturé (contrat spec, condition ≠0 réservée à ExitCode=) ; cible docker limitée aux 7 sous-commandes listées. Évaluation live sur glm-5.3-flash et métriques KV cache : pending (Jalon 2)."
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "root_cause": "Après compaction, les blocs <retained-read> réinjectés peuvent contenir des snapshots obsolètes : le fichier a été modifié après la lecture retenue (write/edit, ou commande bash mutatrice comme sed -i, redirection >, tee, mv/rm/cp, git checkout/restore) sans être relu, mais le bloc est présenté comme frais, ce qui induit l'agent en erreur lorsqu'il cite ou édite ce contenu périmé.",
+      "attempts": [
+        {
+          "commit": "b50cf7a",
+          "provenance": {
+            "harness": "pi-hybrid-compact",
+            "milestone": "1B",
+            "models": [
+              "glm-5.3-flash",
+              "local-llamacpp"
+            ],
+            "domain": "sysops-inference / local-rd"
+          },
+          "what": "Ajout de extensions/hybrid/read-stale.mjs : détection déterministe et sans état des retained-reads obsolètes (zéro LLM, zéro I/O disque). findStaleRetainedReads() parcourt les entrées de la branche (toolCall assistant ↔ toolResult, plus les bashExecution utilisateur), ignore les mutations en erreur (isError=true ou exitCode≠0) et les chemins non résolus (variables/globs), et marque chaque read antérieur à la dernière mutation avec modifiedBy, lastMutationEntryId et mutationCount cumulé. extractBashMutatedPaths() identifie conservatoirement les chemins mutés par bash : redirections (> >> 1> &>), sed -i (syntaxe BSD et options -e/-f gérées), tee, mv/rm/truncate, cp (destination seule), git checkout --/git restore, avec suivi de cd et ignorance de /dev/null. extensions/lib/read-retention.ts : renderRetainedRead() ajoute l'attribut stale=\"true\" modified-by=… et un bandeau « [STALE SNAPSHOT: modified later by …; re-read before quoting or editing] » ; retainReadSpans() accepte une Map staleByEntry optionnelle. extensions/index.ts : buildMechanicalSummary() calcule findStaleRetainedReads(branchEntries, retained, cwd) et le transmet à retainReadSpans(). Mise à jour de scripts/test-package.cjs (chemins packagés).",
+          "files": [
+            "extensions/hybrid/read-stale.mjs",
+            "extensions/index.ts",
+            "extensions/lib/read-retention.ts",
+            "scripts/hybrid-read-stale-tests.mjs",
+            "scripts/test-package.cjs"
+          ],
+          "predicted": "Un read conservé suivi d'un edit/write réussi est rendu avec stale=\"true\", l'outil mutateur et un bandeau invitant à relire avant de citer ou d'éditer ; un read suivi d'un edit puis d'une relecture (mode LATEST) reste frais ; les mutations en échec et /dev/null ne marquent rien ; les mutations multiples cumulent mutationCount en gardant le dernier outil ; le rendu est inchangé quand aucun read n'est obsolète.",
+          "observed": "node --test scripts/hybrid-read-stale-tests.mjs : 5/5 tests passent (12/12 au total sur scripts/hybrid-*.mjs, 0 échec). Vérifié : read→edit marque uniquement le snapshot FIRST ({modifiedBy: 'edit', lastMutationEntryId: 'e4', mutationCount: 1}) et pas le read LATEST ; write en échec (isError=true) → Map vide ; deux mutations (edit puis write) → modifiedBy='write', mutationCount=2, lastMutationEntryId='e6' ; extractBashMutatedPaths → « cd infra && sed -i 's/8000/8080/g' vllm.yaml » → /repo/infra/vllm.yaml, « >> » avec chemin quoté « my dir/app.yaml » résolu, « git checkout -- » détecté, /dev/null et sed sans -i ignorés ; bashExecution exitCode=1 ignoré puis exitCode=0 marqué bash_heuristic (lastMutationEntryId='e4', mutationCount=1). Limites : heuristique bash sans parsing shell complet (heredocs, sous-shells et cas exotiques non couverts) ; smoke test scripts/test-package.cjs non exécutable tel quel dans cet environnement (pi-runtime.cjs exige npm ci ou PI_PACKAGE_DIR) ; avec PI_PACKAGE_DIR pointant sur pi-coding-agent 1.7.0, il échoue à la ligne 56 sur l'assertion « Pi does not register the package changelog for update notices », échec reproduit au commit parent 054b1a8 (comportement du package-manager Pi, sans lien avec les fichiers hybrides). Évaluation live sur glm-5.3-flash / local-llamacpp et métriques KV cache : pending."
+        },
+        {
+          "commit": "b50cf7a",
+          "provenance": {
+            "harness": "pi-hybrid-compact",
+            "milestone": "1B-live",
+            "models": [
+              "glm-5.3-flash"
+            ],
+            "domain": "sysops-inference / local-rd"
+          },
+          "what": "Test live Jalon 1 du read-stale en conditions réelles, sans modification de code source (même session isolée /tmp/pi-m1-live-test, profil keepRecentTokens: 1500) : read FIRST → edit réussi sur docker-compose.yml, read FIRST → bash mutateur (sed -i 's/port: 8000/port: 9000/' serving.yaml && cat) sur serving.yaml, read → edit → read LATEST sur model_params.yaml, puis compaction manuelle à ~16 138 tokens et questions post-compaction sur les ports exposés.",
+          "files": [],
+          "predicted": "Les deux snapshots FIRST mutés avec succès sont rendus stale=\"true\" avec modified-by=\"edit\" et modified-by=\"bash_heuristic\" respectivement, tandis que le read LATEST de model_params.yaml reste frais sans attribut stale ; après compaction, le modèle repère les bandeaux STALE, relit les deux fichiers avant de répondre et donne les valeurs courantes plutôt que les valeurs périmées.",
+          "observed": "Vérifié dans l'export /tmp/pi-m1-live-test/check.txt : docker-compose.yml rendu avec stale=\"true\" modified-by=\"edit\" et bandeau « [STALE SNAPSHOT: modified later by edit; re-read before quoting or editing] » ; serving.yaml rendu avec stale=\"true\" modified-by=\"bash_heuristic\" et bandeau « [STALE SNAPSHOT: modified later by bash_heuristic; re-read before quoting or editing] » ; model_params.yaml conservé frais, sans attribut stale. Après compaction, le modèle a explicitement identifié les snapshots STALE dans son raisonnement, relu docker-compose.yml et serving.yaml, puis répondu « 8080:8000 » (docker-compose.yml) et « port: 9000 » (serving.yaml), valeurs vérifiées conformes aux relectures. Limites : heuristique bash exercée uniquement via sed -i (pas de redirection/tee/git restore en live) ; une seule session live, un seul modèle ; métriques KV cache : pending (Jalon 2)."
+        }
+      ]
+    }
+  ]
+}
