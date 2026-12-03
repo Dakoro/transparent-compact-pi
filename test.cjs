@@ -9,6 +9,12 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
+// Jalon 2: keep integration tests hermetic — the sim telemetry hooks observe
+// session_compact/turn_end/tool_execution_start and would otherwise append to
+// the developer's real telemetry JSONL during tests. Override explicitly if
+// you want to inspect telemetry produced by a test run.
+process.env.PI_HYBRID_TELEMETRY ??= "0";
+
 const { piRoot, jitiAliases } = require("./scripts/pi-runtime.cjs");
 const { createJiti } = require(require.resolve("jiti", { paths: [piRoot] }));
 const jiti = createJiti(__filename, { alias: jitiAliases });

@@ -362,10 +362,11 @@ export class StubRegistry {
   }
 
   /**
-   * Retourne une observation métier bornée (sans préfixe "→ "),
-   * ou "" si aucun extracteur ne s'applique ou ne trouve de signal utile.
+   * Comme extract(), mais retourne aussi le domaine de l'extracteur gagnant
+   * ({ domain, observation }) ou null si aucun signal. Sert à la télémétrie
+   * Jalon 2 (hybridStubsByDomain) sans dupliquer la logique de détection.
    */
-  extract({ toolName, command = "", args = {}, result, isError }) {
+  extractDetailed({ toolName, command = "", args = {}, result, isError }) {
     const rawText = extractResultText(result);
     const cmd = String(command ?? "");
     const ctx = {
@@ -379,9 +380,18 @@ export class StubRegistry {
     for (const extractor of this.extractors) {
       if (!extractor.match(ctx)) continue;
       const obs = extractor.extract(ctx);
-      if (obs) return truncateSafe(obs, this.maxChars);
+      if (obs) return { domain: extractor.id, observation: truncateSafe(obs, this.maxChars) };
     }
-    return "";
+    return null;
+  }
+
+  /**
+   * Retourne une observation métier bornée (sans préfixe "→ "),
+   * ou "" si aucun extracteur ne s'applique ou ne trouve de signal utile.
+   */
+  extract(ctx) {
+    const detailed = this.extractDetailed(ctx);
+    return detailed ? detailed.observation : "";
   }
 }
 

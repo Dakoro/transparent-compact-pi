@@ -4,6 +4,11 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const root = path.resolve(__dirname, "..");
 const env = { ...process.env };
+// Jalon 2: keep integration tests hermetic — sim telemetry hooks observe
+// session_compact/turn_end/tool_execution_start and would otherwise append to
+// the developer's real telemetry JSONL during tests. Override explicitly if
+// you want to inspect telemetry produced by a test run.
+env.PI_HYBRID_TELEMETRY ??= "0";
 // User settings must not alter the default-budget / default-turn regressions.
 for (const key of ["MECH_COMPACT_MAX_SUMMARY_CHARS", "MECH_COMPACT_MAX_SUMMARY_PERCENT", "MECH_COMPACT_LOOKUP_MODEL", "MECH_COMPACT_LOOKUP_TURNS", "MECH_COMPACT_LOOKUP_MAX_CALLS", "MECH_COMPACT_LOOKUP_SESSION_FILE", "MECH_COMPACT_MAIN_AGENT_LOOKUP"]) {
   delete env[key];
