@@ -46,6 +46,7 @@ import { Locations } from "./lib/tool-stubs/locations.mjs";
 import { defaultStubRegistry } from "./hybrid/stub-registry.mjs";
 import type { ToolLines, ToolStub } from "./lib/checkpoint-cap.js";
 import { findStaleRetainedReads } from "./hybrid/read-stale.mjs";
+import { simLogger } from "./hybrid/sim-logger.mjs";
 import { FILTER_EXPLANATION, PREFLAG_ENTRY, FILTER_REVISION_ENTRY, preflaggedTurns,
   filterSpans, pickFilteredTurns, turnOwners } from "./lib/turn-filter.js";
 import type { FilterTurn, TurnSpan, ReadPosition } from "./lib/turn-filter.js";
@@ -162,6 +163,41 @@ async function chooseCapBudget(pi: ExtensionAPI, ctx: ExtensionContext, signal: 
 
 function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/** Jalon 2 telemetry: aggregates for one committed compaction. Pure observer —
+ * reads the branch, the compaction entry, and usage accounting only; never
+ * alters compaction decisions or LLM context. Caller swallows its errors. */
+function simRecordCompaction(event: { compactionEntry: SessionEntry; reason: string }, ctx: ExtensionContext): void {
+  const details = (event.compactionEntry.details ?? {}) as { kind?: string; readRetention?: ReadRetention; fidelity?: TurnFidelities };
+  const entries = ctx.sessionManager.getBranch();
+  const cut = entries.findIndex((entry) => entry.id === event.compactionEntry.id);
+  if (cut < 0) return;
+  let prev = -1;
+  for (let i = cut - 1; i >= 0; i--) if (entries[i].type === "compaction") { prev = i; break; }
+  // Compacted window: [previous compaction + 1, this compaction) — spans tile.
+  const window = entries.slice(prev + 1, cut);
+  const retained = details.readRetention
+    ? retainedReadOutputs(readCatalog(entries, ctx.cwd), details.readRetention, entries, event.compactionEntry.firstKeptEntryId, details.fidelity ?? {})
+    : [];
+  const stale = details.readRetention ? findStaleRetainedReads(entries, retained, ctx.cwd) : new Map();
+  const staleByTool: Record<string, number> = {};
+  for (const marked of stale.values()) staleByTool[marked.modifiedBy] = (staleByTool[marked.modifiedBy] ?? 0) + 1;
+  const tailMessages = entries.slice(cut + 1).filter((entry) => entry.type === "message").map((entry) => (entry as { message: AgentMessage }).message);
+  simLogger.recordCompaction({
+    sessionId: ctx.sessionManager.getSessionId(),
+    compactionEntry: event.compactionEntry,
+    branchEntries: entries,
+    model: ctx.model,
+    aggregates: {
+      reason: event.reason,
+      method: details.kind === MECH_KIND ? "verbatim" : "summary",
+      retainedReadsTotal: retained.length,
+      staleReadsTotal: stale.size,
+      staleByTool,
+      tailTokens: messageTokens(tailMessages),
+    },
+  });
 }
 
 // ============================================================================
@@ -1576,6 +1612,7 @@ export default function (pi: ExtensionAPI) {
   // request and persists the same custom message. Idle/post-run compactions wait
   // for the next starting message instead; the checklist must not start a run.
   pi.on("session_compact", (event, ctx) => {
+    try { simRecordCompaction(event, ctx); } catch { /* telemetry must never affect compaction */ }
     if ((event.compactionEntry.details as { kind?: string } | undefined)?.kind !== MECH_KIND) return;
     if (event.willRetry || ctx.signal)
       pi.sendMessage(reorientationMessage(ctx.sessionManager.getBranch(), event.compactionEntry.id,
@@ -2102,5 +2139,26 @@ export default function (pi: ExtensionAPI) {
         return { content: [{ type: "text", text: `context_expand failed: ${errMsg(error)}` }], details: undefined, isError: true };
       }
     },
+  });
+
+  // --------------------------------------------------------------------------
+  // sim telemetry (Jalon 2): local append-only JSONL observability. Pure
+  // observer hooks: no LLM calls, no system-prompt or context changes, no
+  // compaction decision altered; usage/contextWindow are read only. Best-effort
+  // and silent on write errors (read-only dirs, Landlock/OpenShell); disabled
+  // via PI_HYBRID_TELEMETRY=0, path via PI_HYBRID_TELEMETRY_PATH. Compactions
+  // are recorded inside the existing session_compact handler above (simRecord
+  // Compaction) so the single-handler test harness keeps upstream behavior.
+  // --------------------------------------------------------------------------
+  pi.on("turn_end", (event, ctx) => {
+    try {
+      if (event.message.role !== "assistant") return;
+      simLogger.recordPostTurn({ sessionId: ctx.sessionManager.getSessionId(), message: event.message, contextWindow: ctx.model?.contextWindow });
+    } catch { /* telemetry must never affect turns */ }
+  });
+
+  // tool_execution_start (not tool_call): counting only — never a gate.
+  pi.on("tool_execution_start", (event, ctx) => {
+    try { simLogger.countToolCall(event.toolName, ctx.sessionManager.getSessionId()); } catch { /* best effort */ }
   });
 }

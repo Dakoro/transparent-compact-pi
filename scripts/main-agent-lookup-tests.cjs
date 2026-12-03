@@ -1,5 +1,8 @@
 "use strict";
 // Offline integration tests: real Pi loadouts, prompts, persistence and tools.
+// Jalon 2: hermetic — sim telemetry (session_compact observer) must not append
+// to the developer's real telemetry JSONL during tests.
+process.env.PI_HYBRID_TELEMETRY ??= "0";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");

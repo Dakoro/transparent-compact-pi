@@ -76,7 +76,7 @@ async function main() {
     assert.equal(skills.skills[0].name, "context-retrieval");
     assert.deepEqual(skills.diagnostics, []);
     assert.deepEqual([...packedPaths].filter((p) => p.startsWith("extensions/")).sort(),
-      ['extensions/hybrid/read-stale.mjs', 'extensions/hybrid/stub-registry.mjs', 'extensions/index.ts', 'extensions/lib/checkpoint-cap.ts', 'extensions/lib/config.ts',
+      ['extensions/hybrid/read-stale.mjs', 'extensions/hybrid/sim-logger.mjs', 'extensions/hybrid/stub-registry.mjs', 'extensions/index.ts', 'extensions/lib/checkpoint-cap.ts', 'extensions/lib/config.ts',
         'extensions/lib/tool-stubs/display.mjs', 'extensions/lib/tool-stubs/inputs.mjs',
         'extensions/lib/tool-stubs/locations.mjs', 'extensions/lib/tool-stubs/parse.mjs',
         'extensions/lib/tool-stubs/renderer.mjs', 'extensions/lib/tool-stubs/shell.mjs',

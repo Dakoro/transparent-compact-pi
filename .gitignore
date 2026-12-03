@@ -16,6 +16,10 @@ coverage/
 .env.*
 !.env.example
 
+# sim-logger telemetry (Jalon 2): local append-only metrics, never committed
+telemetry/
+*.jsonl
+
 # Editor / OS files
 .DS_Store
 Thumbs.db
