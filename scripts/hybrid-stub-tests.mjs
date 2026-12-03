@@ -29,9 +29,9 @@ test("bash-sysops extracts Ansible host recap and failure without dumping full l
   const output = [
     "PLAY [Configure edge firewalls] *****",
     "TASK [Apply nftables rules] *****",
-    'fatal: [10.42.8.15]: FAILED! => {"msg": "Permission denied"}',
+    'fatal: [192.0.2.1]: FAILED! => {"msg": "Permission denied"}',
     "PLAY RECAP *****",
-    "10.42.8.15 : ok=12 changed=3 unreachable=0 failed=1 skipped=0",
+    "192.0.2.1 : ok=12 changed=3 unreachable=0 failed=1 skipped=0",
   ].join("\n");
 
   const label = registry.extract({
@@ -40,7 +40,7 @@ test("bash-sysops extracts Ansible host recap and failure without dumping full l
     result: { isError: true, content: [{ type: "text", text: output }] },
   });
 
-  assert.match(label, /host=10\.42\.8\.15/);
+  assert.match(label, /host=192\.0\.2\.1/);
   assert.match(label, /ok=12 changed=3 unreachable=0 failed=1/);
   assert.match(label, /FAILED!/);
   assert.ok(label.length <= 280);
